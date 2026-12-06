@@ -41,6 +41,8 @@ import java.util.Locale;
 import java.util.Properties;
 import java.util.TimeZone;
 
+import io.twoyi.Renderer;
+
 /**
  * @author weishu
  * @date 2021/10/22.
@@ -51,6 +53,14 @@ public final class RomManager {
     private static final String TAG = "RomManager";
 
     private static final String ROOTFS_NAME = "rootfs.7z";
+
+    private static final String ASSET_EROFS_GZ = "system.erofs.gz";
+
+    private static final String ASSET_EROFS = "system.erofs";
+
+    private static final String EXTERNAL_EROFS_GZ = "/storage/5829-1A0C/Virtualisation/system.erofs.gz";
+
+    private static final String EXTERNAL_EROFS = "/storage/5829-1A0C/Virtualisation/system.erofs";
 
     private static final String ROM_INFO_FILE = "rom.ini";
 
@@ -65,6 +75,9 @@ public final class RomManager {
 
     public static void initRootfs(Context context) {
         File propFile = getVendorPropFile(context);
+        if (propFile.getParentFile() != null) {
+            ensureDir(propFile.getParentFile());
+        }
         String language = Locale.getDefault().getLanguage();
         String country = Locale.getDefault().getCountry();
 
@@ -89,10 +102,28 @@ public final class RomManager {
     public static void ensureBootFiles(Context context) {
 
         // <rootdir>/dev/
-        File devDir = new File(getRootfsDir(context), "dev");
+        File rootfsDir = getRootfsDir(context);
+        File devDir = new File(rootfsDir, "dev");
         ensureDir(new File(devDir, "input"));
         ensureDir(new File(devDir, "socket"));
         ensureDir(new File(devDir, "maps"));
+        ensureDir(new File(devDir, "pts"));
+        ensureDir(new File(devDir, "shm"));
+        ensureDir(new File(devDir, "__properties__"));
+        ensureDir(new File(devDir, "hwbinder"));
+        ensureDir(new File(devDir, "vbinder"));
+        ensureDir(new File(devDir, "selinux"));
+
+        ensureDir(new File(rootfsDir, "data/system"));
+        ensureDir(new File(rootfsDir, "data/local/tmp"));
+        ensureDir(new File(rootfsDir, "data/misc"));
+        ensureDir(new File(rootfsDir, "data/property"));
+
+        // Clear stale property areas and unix sockets before cold boot.
+        clearDirContents(new File(devDir, "__properties__"));
+        clearDirContents(new File(devDir, "socket"));
+        //noinspection ResultOfMethodCallIgnored
+        new File(rootfsDir, "gfxstream-vulkan").delete();
 
         ensureDir(new File(context.getDataDir(), "socket"));
 
@@ -153,8 +184,15 @@ public final class RomManager {
     public static final RomInfo DEFAULT_ROM_INFO = new RomInfo();
 
     public static boolean romExist(Context context) {
-        File initFile = new File(getRootfsDir(context), "init");
-        return initFile.exists();
+        File rootfs = getRootfsDir(context);
+        return new File(rootfs, "init").exists()
+                || new File(rootfs, "system/bin/init").exists();
+    }
+
+    public static boolean isAndroid13Rootfs(Context context) {
+        File rootfs = getRootfsDir(context);
+        return !new File(rootfs, "init").exists()
+                && new File(rootfs, "system/bin/init").exists();
     }
 
     public static boolean needsUpgrade(Context context) {
@@ -275,6 +313,11 @@ public final class RomManager {
         if (!rootfs3rd.exists()) {
             return false;
         }
+        if (isErofsOrGzip(rootfs3rd)) {
+            boolean ok = Renderer.extractErofs(rootfs3rd.getAbsolutePath(), getRootfsDir(context).getAbsolutePath());
+            if (ok) writeDefaultRomInfoIfMissing(context);
+            return ok;
+        }
         int err = extractRootfs(context, rootfs3rd);
         return err == 0;
     }
@@ -286,20 +329,52 @@ public final class RomManager {
                 cpu, rootfs7z, context.getDataDir()));
     }
 
-    public static boolean extractRootfsInAssets(Context context) {
-
-        // read assets
-        long t1 = SystemClock.elapsedRealtime();
-        File rootfs7z = context.getFileStreamPath(ROOTFS_NAME);
-        try (InputStream inputStream = new BufferedInputStream(context.getAssets().open(ROOTFS_NAME));
-             OutputStream os = new BufferedOutputStream(new FileOutputStream(rootfs7z))) {
-            byte[] buffer = new byte[10240];
+    private static boolean copyAssetToFile(Context context, String assetName, File dst) {
+        try (InputStream inputStream = new BufferedInputStream(context.getAssets().open(assetName));
+             OutputStream os = new BufferedOutputStream(new FileOutputStream(dst))) {
+            byte[] buffer = new byte[65536];
             int count;
             while ((count = inputStream.read(buffer)) > 0) {
                 os.write(buffer, 0, count);
             }
+            return true;
         } catch (IOException e) {
-            e.printStackTrace();
+            return false;
+        }
+    }
+
+    public static boolean extractRootfsInAssets(Context context) {
+        long t1 = SystemClock.elapsedRealtime();
+
+        // 1. Prefer Android 13 EROFS image in assets if bundled.
+        for (String erofsAsset : new String[]{ASSET_EROFS_GZ, ASSET_EROFS}) {
+            File tmpImg = context.getFileStreamPath(erofsAsset);
+            if (copyAssetToFile(context, erofsAsset, tmpImg)) {
+                boolean ok = Renderer.extractErofs(tmpImg.getAbsolutePath(), getRootfsDir(context).getAbsolutePath());
+                //noinspection ResultOfMethodCallIgnored
+                tmpImg.delete();
+                if (ok) writeDefaultRomInfoIfMissing(context);
+                Log.i(TAG, "extract erofs asset " + erofsAsset + " ok=" + ok + " ms=" + (SystemClock.elapsedRealtime() - t1));
+                return ok;
+            }
+        }
+
+        // 2. Fallback to external workspace system.erofs(.gz) if present and readable.
+        for (String extPath : new String[]{EXTERNAL_EROFS_GZ, EXTERNAL_EROFS}) {
+            File extFile = new File(extPath);
+            if (extFile.exists() && extFile.canRead()) {
+                boolean ok = Renderer.extractErofs(extFile.getAbsolutePath(), getRootfsDir(context).getAbsolutePath());
+                if (ok) writeDefaultRomInfoIfMissing(context);
+                Log.i(TAG, "extract external erofs " + extPath + " ok=" + ok + " ms=" + (SystemClock.elapsedRealtime() - t1));
+                return ok;
+            }
+        }
+
+        // 3. Legacy 7z rootfs in assets.
+        File rootfs7z = context.getFileStreamPath(ROOTFS_NAME);
+        if (!copyAssetToFile(context, ROOTFS_NAME, rootfs7z)) {
+            Log.e(TAG, "no rootfs asset or external erofs found");
+            return false;
         }
         long t2 = SystemClock.elapsedRealtime();
 
@@ -310,6 +385,62 @@ public final class RomManager {
         Log.i(TAG, "extract rootfs, read assets: " + (t2 - t1) + " un7z: " + (t3 - t2) + "ret: " + ret);
 
         return ret == 0;
+    }
+
+    private static boolean isErofsOrGzip(File file) {
+        String name = file.getName().toLowerCase(Locale.US);
+        if (name.endsWith(".erofs") || name.endsWith(".erofs.gz")) {
+            return true;
+        }
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] head = new byte[2];
+            if (fis.read(head) == 2 && (head[0] & 0xff) == 0x1f && (head[1] & 0xff) == 0x8b) {
+                return true;
+            }
+            if (fis.getChannel().size() > 1028) {
+                fis.getChannel().position(1024);
+                byte[] magic = new byte[4];
+                if (fis.read(magic) == 4 &&
+                        (magic[0] & 0xff) == 0xe2 && (magic[1] & 0xff) == 0xe1 &&
+                        (magic[2] & 0xff) == 0xf5 && (magic[3] & 0xff) == 0xe0) {
+                    return true;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return false;
+    }
+
+    private static void writeDefaultRomInfoIfMissing(Context context) {
+        File infoFile = new File(getRootfsDir(context), ROM_INFO_FILE);
+        if (infoFile.exists()) {
+            return;
+        }
+        Properties prop = new Properties();
+        prop.setProperty("author", "twoyi");
+        prop.setProperty("version", "13");
+        prop.setProperty("code", "999999");
+        prop.setProperty("desc", "Android 13 EROFS");
+        prop.setProperty("md5", "");
+        try (Writer writer = new FileWriter(infoFile)) {
+            prop.store(writer, null);
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void clearDirContents(File dir) {
+        File[] children = dir.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            if (child.isDirectory()) {
+                IOUtils.deleteDirectory(child);
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                child.delete();
+            }
+        }
     }
 
     public static File getRootfsDir(Context context) {
