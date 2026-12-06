@@ -233,7 +233,7 @@ public class SettingsActivity extends AppCompatActivity {
 
                 ContentResolver contentResolver = activity.getContentResolver();
                 try (InputStream inputStream = contentResolver.openInputStream(uri); OutputStream os = new FileOutputStream(rootfs3rd)) {
-                    byte[] buffer = new byte[1024];
+                    byte[] buffer = new byte[65536];
                     int count;
                     while ((count = inputStream.read(buffer)) > 0) {
                         os.write(buffer, 0, count);

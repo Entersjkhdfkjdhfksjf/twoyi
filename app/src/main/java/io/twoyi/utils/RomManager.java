@@ -222,6 +222,15 @@ public final class RomManager {
     }
 
     public static RomInfo getRomInfo(File rom) {
+        if (isValidErofsImage(rom)) {
+            RomInfo info = new RomInfo();
+            info.author = "Android 13 (EROFS)";
+            info.version = "13";
+            info.code = 999999;
+            info.desc = "Android 13 EROFS rootfs";
+            info.md5 = "";
+            return info;
+        }
         try (SevenZFile zFile = new SevenZFile(rom)) {
 
             SevenZArchiveEntry entry;
@@ -238,6 +247,39 @@ public final class RomManager {
             LogEvents.trackError(e);
         }
         return DEFAULT_ROM_INFO;
+    }
+
+    private static boolean hasErofsMagicAt1024(InputStream in) throws IOException {
+        byte[] buf = new byte[1028];
+        int total = 0;
+        while (total < buf.length) {
+            int r = in.read(buf, total, buf.length - total);
+            if (r <= 0) break;
+            total += r;
+        }
+        return total >= 1028
+                && (buf[1024] & 0xff) == 0xe2
+                && (buf[1025] & 0xff) == 0xe1
+                && (buf[1026] & 0xff) == 0xf5
+                && (buf[1027] & 0xff) == 0xe0;
+    }
+
+    private static boolean isValidErofsImage(File file) {
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] head = new byte[2];
+            if (fis.read(head) == 2 && (head[0] & 0xff) == 0x1f && (head[1] & 0xff) == 0x8b) {
+                try (java.util.zip.GZIPInputStream gzis = new java.util.zip.GZIPInputStream(
+                        new BufferedInputStream(new FileInputStream(file)))) {
+                    return hasErofsMagicAt1024(gzis);
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        try (FileInputStream fis = new FileInputStream(file)) {
+            return hasErofsMagicAt1024(fis);
+        } catch (IOException ignored) {
+        }
+        return false;
     }
 
     public static RomInfo getRomInfoFromAssets(Context context) {
