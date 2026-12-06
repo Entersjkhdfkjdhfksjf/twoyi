@@ -24,13 +24,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android NDK & SDK components
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-31" "build-tools;30.0.3" "ndk;25.2.9519653"
+          SDKMGR="$(command -v sdkmanager || ls "${ANDROID_HOME}"/cmdline-tools/*/bin/sdkmanager | head -n 1)"
+          yes | "${SDKMGR}" --licenses > /dev/null || true
+          "${SDKMGR}" "platforms;android-31" "build-tools;30.0.3" "ndk;25.2.9519653"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/25.2.9519653" >> "$GITHUB_ENV"
           echo "ANDROID_CLANG=${ANDROID_HOME}/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android27-clang" >> "$GITHUB_ENV"
 
