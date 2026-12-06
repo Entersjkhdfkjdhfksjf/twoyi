@@ -291,47 +291,48 @@ public final class RomManager {
         return DEFAULT_ROM_INFO;
     }
 
-    public static void extractRootfs(Context context, boolean romExist, boolean needsUpgrade, boolean forceInstall, boolean use3rdRom) {
+    public static boolean extractRootfs(Context context, boolean romExist, boolean needsUpgrade, boolean forceInstall, boolean use3rdRom) {
 
         // force remove system dir to avoiding wired issues
         removeSystemPartition(context);
         removeVendorPartition(context);
 
-        if (!romExist) {
-            // first init
-            extractRootfsInAssets(context);
-            return;
-        }
-
-        if (forceInstall) {
+        if (forceInstall || (!romExist && use3rdRom && get3rdRootfsFile(context).exists())) {
             if (use3rdRom) {
                 // install 3rd rom
                 boolean success = extract3rdRootfs(context);
                 if (!success) {
                     showRootfsInstallationFailure(context);
-                    return;
+                    return false;
                 }
             } else {
                 // factory reset!!
                 if (!extractRootfsInAssets(context)) {
                     showRootfsInstallationFailure(context);
-                    return;
+                    return false;
                 }
             }
 
             // force install finish, reset the state.
             AppKV.setBooleanConfig(context, AppKV.FORCE_ROM_BE_RE_INSTALL, false);
-        } else {
-            if (use3rdRom) {
-                Log.w(TAG, "WTF? 3rd ROM must be force install!");
-            }
-            if (needsUpgrade) {
-                Log.i(TAG, "upgrade factory rom..");
-                if (!extractRootfsInAssets(context)) {
-                    showRootfsInstallationFailure(context);
-                }
+            return true;
+        }
+
+        if (!romExist) {
+            // first init
+            return extractRootfsInAssets(context);
+        }
+
+        if (use3rdRom) {
+            Log.w(TAG, "3rd ROM already extracted");
+        } else if (needsUpgrade) {
+            Log.i(TAG, "upgrade factory rom..");
+            if (!extractRootfsInAssets(context)) {
+                showRootfsInstallationFailure(context);
+                return false;
             }
         }
+        return true;
     }
 
     private static void showRootfsInstallationFailure(Context context) {

@@ -42,10 +42,12 @@ import com.cleveroad.androidmanimation.LoadingAnimationView;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.twoyi.ui.SettingsActivity;
 import io.twoyi.utils.AppKV;
 import io.twoyi.utils.LogEvents;
 import io.twoyi.utils.NavUtils;
 import io.twoyi.utils.RomManager;
+import io.twoyi.utils.UIHelper;
 
 /**
  * @author weishu
@@ -160,8 +162,17 @@ public class Render2Activity extends Activity implements View.OnTouchListener {
 
             new Thread(() -> {
                 mIsExtracting.set(true);
-                RomManager.extractRootfs(getApplicationContext(), romExist, factoryRomUpdated, forceInstall, use3rdRom);
+                boolean ok = RomManager.extractRootfs(getApplicationContext(), romExist, factoryRomUpdated, forceInstall, use3rdRom);
                 mIsExtracting.set(false);
+
+                if (!ok && !RomManager.romExist(getApplicationContext())) {
+                    runOnUiThread(() -> {
+                        Toast.makeText(getApplicationContext(), "No ROM found. Please import system.erofs.gz in Settings.", Toast.LENGTH_LONG).show();
+                        UIHelper.startActivity(this, SettingsActivity.class);
+                        finish();
+                    });
+                    return;
+                }
 
                 RomManager.initRootfs(getApplicationContext());
 
